@@ -1,8 +1,8 @@
-name: Lean Mathlib base
+name: Lean Mathlib and Cslib bases
 on:
   push:
     branches: [main]
-    paths: [Dockerfile, lean-toolchain, lakefile.toml, lake-manifest.json, modules, .github/workflows/build.yml]
+    paths: [Dockerfile, publish, lean-toolchain, lakefile.toml, lake-manifest.json, cslib/**, .github/workflows/build.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,23 +24,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - name: Build and push the dependency-only ARM64 image
+      - name: Create shared ARM64 builder
+        run: docker buildx create --driver docker-container --use
+      - name: Publish full Mathlib
+        run: bash publish mathlib
+      - name: Publish Cslib on the same Mathlib layers
+        run: bash publish cslib
+      - name: Check that the full Mathlib layer chain is shared
         run: |
-          set -euo pipefail
-          docker buildx create --driver docker-container --use
-          git archive "$GITHUB_SHA" -- Dockerfile lean-toolchain lakefile.toml lake-manifest.json modules |
-            docker buildx build --platform linux/arm64 --provenance=false --progress plain \
-              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-              --metadata-file "$RUNNER_TEMP/build.json" \
-              --tag "$IMAGE:arm64-$GITHUB_SHA" --push -
-      - name: Verify published digest and architecture
-        run: |
-          set -euo pipefail
-          digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/build.json")
-          [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
-          docker buildx imagetools inspect "$IMAGE@$digest" --format '{{json .Image}}' |
-            jq -e --arg rev "$GITHUB_SHA" '.os=="linux" and .architecture=="arm64" and .config.Labels["org.opencontainers.image.revision"]==$rev'
-          echo "$IMAGE@$digest" | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -e --slurpfile base "$RUNNER_TEMP/mathlib.json" '
+            ($base[0].layers | map(.digest)) as $prefix |
+            ($prefix | length) > 0 and (.layers | length) > ($prefix | length) and
+            (.layers | map(.digest) | .[:($prefix | length)]) == $prefix' "$RUNNER_TEMP/cslib.json"
       - if: always()
         run: docker logout ghcr.io

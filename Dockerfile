@@ -1,4 +1,4 @@
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS libraries
+FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS mathlib
 
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -18,12 +18,17 @@ RUN case "$TARGETARCH" in \
 
 ENV PATH="/opt/lean/bin:$PATH"
 WORKDIR /judge
-COPY lean-toolchain lakefile.toml lake-manifest.json modules ./
+COPY lean-toolchain lakefile.toml lake-manifest.json ./
 RUN --mount=type=cache,target=/root/.cache/mathlib \
     test "$(cat lean-toolchain)" = leanprover/lean4:v4.36.0 \
-    && lake exe cache get $(cat modules) \
-    && test -s .lake/packages/mathlib/.lake/build/lib/lean/Mathlib/Tactic/Ring.olean \
+    && lake exe cache get && lake build Mathlib \
+    && test -s .lake/packages/mathlib/.lake/build/lib/lean/Mathlib.olean \
     && chmod -R a+rX .lake/packages
-RUN set -eu; while read -r module; do \
-      test -s ".lake/packages/mathlib/.lake/build/lib/lean/$(echo "$module" | tr . /).olean" || { echo "missing $module"; exit 1; }; \
-    done < modules
+RUN --network=none lake env lean --version && printf 'import Mathlib\n' > /tmp/probe.lean \
+    && lake env lean /tmp/probe.lean && rm /tmp/probe.lean
+
+FROM mathlib AS cslib
+COPY cslib/lakefile.toml cslib/lake-manifest.json ./
+RUN lake build Cslib && chmod -R a+rX .lake/packages/cslib
+RUN --network=none printf 'import Mathlib\nimport Cslib\n' > /tmp/probe.lean \
+    && lake env lean /tmp/probe.lean && rm /tmp/probe.lean
