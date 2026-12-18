@@ -1,0 +1,50 @@
+name: Lean Mathlib base
+on:
+  push:
+    branches: [main]
+    paths: [Dockerfile, lean-toolchain, lakefile.toml, lake-manifest.json, modules, .github/workflows/build.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  base:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build dependency-only OCI layout
+        run: |
+          set -euo pipefail
+          docker buildx create --driver docker-container --use
+          git archive "$GITHUB_SHA" -- Dockerfile lean-toolchain lakefile.toml lake-manifest.json modules |
+            docker buildx build --platform linux/arm64 --provenance=false --progress plain \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --output "type=oci,tar=false,dest=$RUNNER_TEMP/layout" -
+      - name: Validate blobs and split into release assets
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/release"
+          cp lean-toolchain lake-manifest.json modules "$RUNNER_TEMP/release/"
+          cd "$RUNNER_TEMP/layout"
+          digest=$(jq -er 'select(.manifests | length == 1) | .manifests[0].digest' index.json)
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          for file in blobs/sha256/*; do echo "${file##*/}  $file" | sha256sum -c -; done
+          config=$(jq -er '.config.digest' "blobs/sha256/${digest#sha256:}")
+          jq -e --arg rev "$GITHUB_SHA" '.os=="linux" and .architecture=="arm64" and .config.Labels["org.opencontainers.image.revision"]==$rev' "blobs/sha256/${config#sha256:}"
+          echo "$digest" > ../release/manifest.digest
+          tar cf - index.json oci-layout blobs | split -d -b 1500M - ../release/oci.part-
+          cd ../release
+          sha256sum lean-toolchain lake-manifest.json modules manifest.digest oci.part-* > SHA256SUMS
+          sha256sum SHA256SUMS | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Publish versioned private base
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "arm64-$GITHUB_SHA" --target "$GITHUB_SHA" --latest=false \
+            --title "Lean $(cat lean-toolchain) ARM64 ${GITHUB_SHA:0:12}" \
+            --notes "OCI manifest $(cat "$RUNNER_TEMP/release/manifest.digest"); SHA256SUMS $(sha256sum "$RUNNER_TEMP/release/SHA256SUMS" | cut -d' ' -f1)" "$RUNNER_TEMP/release/"*
