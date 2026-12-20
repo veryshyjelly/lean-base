@@ -33,12 +33,15 @@ RUN lake build Cslib && chmod -R a+rX .lake/packages/cslib
 RUN --network=none printf 'import Mathlib\nimport Cslib\n' > /tmp/probe.lean \
     && lake env lean /tmp/probe.lean && rm /tmp/probe.lean
 
-# Public build dependency: no player data, game levels or application source.
-# Keep the default target explicit in consumers: the existing mathlib/cslib
-# variants are still built independently for their respective consumers.
-FROM cslib AS games
+# Lake resolves the local Verbose dependency when loading the workspace.
+# Only its package metadata is needed to compile i18n.
+FROM cslib AS i18n
 COPY games/lakefile.toml games/lake-manifest.json ./
+COPY games/verbose/lakefile.toml games/verbose/lake-manifest.json .lake/packages/verbose/
+RUN lake build I18n && chmod -R a+rX .lake/packages/i18n
+
+FROM i18n AS games
 COPY games/verbose/ .lake/packages/verbose/
-RUN lake build I18n Verbose.English.All && chmod -R a+rX .lake/packages/i18n .lake/packages/verbose
+RUN --network=none lake build Verbose.English.All && chmod -R a+rX .lake/packages/verbose
 RUN --network=none printf 'import Mathlib\nimport Cslib\nimport I18n\nimport Verbose.English.All\n' > /tmp/probe.lean \
     && lake env lean /tmp/probe.lean && rm /tmp/probe.lean
