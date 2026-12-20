@@ -1,0 +1,35 @@
+name: Verify game dependency overlay
+on:
+  pull_request:
+    paths: [Dockerfile, games/**, publish-hub, .github/workflows/game-libraries.yml]
+permissions:
+  contents: read
+  packages: read
+jobs:
+  imports:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    env:
+      CSLIB: ghcr.io/veryshyjelly/lean-base@sha256:544f836dfa6477da1123e353a826e3577e05f533a1d5df877dec14d9865e0d72
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Fetch the pinned Cslib baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker pull "$CSLIB"
+          docker tag "$CSLIB" cslib:local
+      - name: Compile the game libraries on the verified baseline
+        run: |
+          set -eo pipefail
+          # Check the same overlay used by publish-hub without rebuilding Mathlib.
+          sed -n '/^FROM cslib AS games/,$p' Dockerfile | sed '1s/FROM cslib /FROM cslib:local /' |
+            docker build --progress plain -t lean-base:probe -f - .
+          docker run --rm --user 1000:1000 --read-only --tmpfs /tmp --network none \
+            -e HOME=/tmp -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e 'GIT_CONFIG_VALUE_0=/judge/.lake/packages/*' \
+            lean-base:probe sh -ec 'printf "import Mathlib\nimport Cslib\nimport I18n\nimport Verbose.English.All\n" >/tmp/probe.lean; lake env lean /tmp/probe.lean'
