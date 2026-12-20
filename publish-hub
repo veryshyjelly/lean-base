@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 repo=docker.io/veryshyjelly/lean-base
 rev=$(git rev-parse HEAD)
 version=$(cut -d: -f2 lean-toolchain)
-[[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+[[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
 tag="$repo:games-arm64-$rev"
 # Actions already has a checked ARM64 image, built from the pinned Cslib layer.
 # Local publication builds all layers from source instead.
@@ -56,11 +56,20 @@ JS
 }
 verify "${tag##*:}" > "$manifest"
 read -r digest config < "$manifest"
-[[ $config == "$(docker image inspect --format '{{.Id}}' "$tag")" ]]
+local_id=$(docker image inspect --format '{{.Id}}' "$tag")
+# Classic Docker identifies a local image by config; the containerd store can use its manifest.
+if [[ $config != "$local_id" && $digest != "$local_id" ]]; then
+  echo 'Published manifest does not match the tested local image; refusing promotion.' >&2
+  exit 1
+fi
 for alias in "$version-arm64" latest; do
   docker tag "$tag" "$repo:$alias"
   docker push "$repo:$alias"
-  [[ $(verify "$alias") == "$digest $config" ]]
+  actual=$(verify "$alias")
+  if [[ $actual != "$digest $config" ]]; then
+    echo "Public digest mismatch for $alias" >&2
+    exit 1
+  fi
 done
 echo "Public, verified: $repo@$digest"
 if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
