@@ -1,46 +1,54 @@
-# ARM64 Lean dependency images
+# Lean base for Linux ARM64
 
-`ghcr.io/veryshyjelly/lean-base` publishes two variants for each main build:
+`docker.io/veryshyjelly/lean-base` contains Lean, Mathlib, Cslib, lean-i18n
+and the Apache-2.0 port of Verbose Lean (`games/verbose/PORTING.md`). No game
+levels, GameServer source or player workspaces are included.
 
-- `mathlib-arm64-<commit>` — Lean, full Mathlib and its dependencies for Lean4Game.
-- `cslib-arm64-<commit>` — the Mathlib image plus Cslib for LeanCoder.
+Use `veryshyjelly/lean-base:latest` for local development. For releases, review
+and pin the public `@sha256:` digest from the Actions summary, and check the
+consumer's toolchain and package locks. The image has Lean under `/opt/lean`
+and Lake packages under `/judge/.lake/packages`. Existing pinned GHCR images
+are not removed or updated by this workflow. Migrate consumers separately;
+the full image has more packages than the old Mathlib and Cslib variants.
 
-Only the toolchain, Lake manifests and dependency definitions enter the Docker
-build. Both targets smoke-test their root imports offline. CI compares the
-published layer digests; every Mathlib layer must be reused in the same order
-in the Cslib image. Only promote digests from a successful complete run.
+## Build and publish
 
-Update Lean archive checksums and toolchain together. Keep the shared package
-records identical across both Lake manifests. Build with Docker only. Pushes
-changing inputs on main publish with the temporary Actions token. Pin each
-consumer to its own `@sha256:` reference from the run summary, never to a tag.
-Review the project locks and Cantor workflow approvals before rollout.
+Use Docker Buildx with a registry-cache-capable builder (CI uses the
+`docker-container` driver). Run `bash publish-hub --check` from a clean commit
+on ARM64 to build and check the actual image offline as an unprivileged user
+with a read-only filesystem. The default is check-only. Building can require
+substantial disk space and network access even with a warm cache.
 
-Grant consumer repositories **Read** under package settings → Manage Actions
-access. Consumers use `packages: read` and their own `GITHUB_TOKEN`. No
-personal token, application source or access to Cantor is required.
+Create `veryshyjelly/lean-base` as a public Docker Hub repository. Set the
+GitHub Actions secret `DOCKERHUB_TOKEN` to a Read & Write token for
+`veryshyjelly`; Delete is unnecessary. Keep all build inputs public-safe.
+Only a committed archive of the Dockerfile, toolchain, locks, library sources
+and their licenses is passed to BuildKit. Credentials stay outside the build.
 
-## Public Docker Hub game dependencies (Linux ARM64)
+- Same-repository PRs import the cache and run the checks without credentials
+  or pushes. README-only changes do not trigger builds.
+- Changes to build inputs on `main`, or Actions → **Verify and publish lean-base
+  to Docker Hub** → **Run workflow** on `main`, verify the image before writing
+  the cache and `games-arm64-<commit>` tag. The job checks anonymous access and
+  the uploaded image identity before promoting `v4.36.0-arm64` (or the selected
+  Lean version) and `latest`. Main publications are serialized.
+- The old GHCR bootstrap and separate publisher are not needed for new builds.
 
-`docker.io/veryshyjelly/lean-base` target `games` adds the pinned lean-i18n
-library and the Apache-2.0 Lean 4.36 port of Verbose Lean to the Cslib image.
-`games/verbose/PORTING.md` records its provenance. Game levels, GameServer and
-user workspaces are application inputs, not part of this public dependency.
-Build from a clean commit with `bash publish-hub`. Docker must be logged in as
-an authorized publisher. Pin the verified digest in downstream builds. The
-existing GHCR targets and consumers do not change.
+## Registry cache
 
-### Publishing from GitHub Actions
+`veryshyjelly/lean-base:cache-arm64` stores BuildKit records, **not a runnable
+image**. A missing cache (including the first run) means one cold build; a
+missing-manifest message during import is expected. After verification, a
+second solve on the same builder exports `mode=max` records for all stages
+without reloading the image. An export failure fails the release. Subsequent
+runners import matching records. The Mathlib download directory mounted with
+`type=cache` is local to the builder; the completed library layer is reusable
+across runners. An image pushed without cache metadata is not a cache seed.
 
-Create `veryshyjelly/lean-base` as **Public** on Docker Hub. Set one GitHub
-Actions repository secret, `DOCKERHUB_TOKEN`, to a Docker Hub personal access
-token for `veryshyjelly` with **Read & Write** (no Delete). Do not commit it.
-
-PRs only validate the game image. Merging relevant changes into `main` runs
-**Verify and publish lean-base to Docker Hub**. To publish manually, select
-that workflow in Actions → Run workflow → `main`. It pulls the pinned GHCR
-Cslib baseline, checks its toolchain and lock, and compiles only the game
-libraries. Update the pinned baseline after changing the Cslib base. After the
-offline check, Actions pushes `games-arm64-<commit>`, verifies public access,
-then promotes `v4.36.0-arm64` (or the selected Lean version) and `latest`.
-Use the exact public digest printed in the Actions job summary.
+Look for `importing cache manifest` and `CACHED` next to the relevant `RUN`
+steps in the next build. A change to Verbose Lean sources should only rebuild
+Verbose and the final import probe. Verbose package metadata is needed by Lake
+earlier; changes to it or the game lock also invalidate i18n. Changing Cslib,
+Mathlib or the toolchain invalidates those layers and all later ones. Keep the
+shared package records aligned and update Lean archive checksums alongside
+`lean-toolchain`.
