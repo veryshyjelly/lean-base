@@ -1,0 +1,9 @@
+*
+!lean-toolchain
+!lakefile.toml
+!lake-manifest.json
+!cslib/
+!games/
+**/.lake
+**/.git
+**/.DS_Store

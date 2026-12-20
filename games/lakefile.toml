@@ -1,0 +1,23 @@
+name = "LeanBase"
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+git = "https://github.com/leanprover-community/mathlib4"
+rev = "fc4f59e577feb1a4956671bc04ac18aaaf8cd842"
+
+[[require]]
+name = "cslib"
+scope = "leanprover"
+git = "https://github.com/leanprover/cslib"
+rev = "22b39634cb3dc80d829683ad1f65c5680b722309"
+
+[[require]]
+name = "i18n"
+scope = "hhu-adam"
+git = "https://github.com/hhu-adam/lean-i18n"
+rev = "b932dae1f0872da19f53594ddb922fead0d7b793"
+
+[[require]]
+name = "verbose"
+path = ".lake/packages/verbose"
