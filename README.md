@@ -29,3 +29,18 @@ user workspaces are application inputs, not part of this public dependency.
 Build from a clean commit with `bash publish-hub`. Docker must be logged in as
 an authorized publisher. Pin the verified digest in downstream builds. The
 existing GHCR targets and consumers do not change.
+
+### Publishing from GitHub Actions
+
+Create `veryshyjelly/lean-base` as **Public** on Docker Hub. Set one GitHub
+Actions repository secret, `DOCKERHUB_TOKEN`, to a Docker Hub personal access
+token for `veryshyjelly` with **Read & Write** (no Delete). Do not commit it.
+
+PRs only validate the game image. Merging relevant changes into `main` runs
+**Verify and publish lean-base to Docker Hub**. To publish manually, select
+that workflow in Actions → Run workflow → `main`. It pulls the pinned GHCR
+Cslib baseline, checks its toolchain and lock, and compiles only the game
+libraries. Update the pinned baseline after changing the Cslib base. After the
+offline check, Actions pushes `games-arm64-<commit>`, verifies public access,
+then promotes `v4.36.0-arm64` (or the selected Lean version) and `latest`.
+Use the exact public digest printed in the Actions job summary.

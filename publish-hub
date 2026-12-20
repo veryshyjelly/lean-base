@@ -8,11 +8,21 @@ rev=$(git rev-parse HEAD)
 version=$(cut -d: -f2 lean-toolchain)
 [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
 tag="$repo:games-arm64-$rev"
-# Export only the dependency definitions, library sources and their licenses.
-git archive "$rev" -- Dockerfile .dockerignore lean-toolchain lakefile.toml lake-manifest.json cslib games |
-  docker buildx build --platform linux/arm64 --target games --provenance=false --progress plain \
-    --label "org.opencontainers.image.revision=$rev" --label "org.opencontainers.image.version=$version" \
-    --tag "$tag" --load -
+# Actions already has a checked ARM64 image, built from the pinned Cslib layer.
+# Local publication builds all layers from source instead.
+if [[ ${1:-} = --from-ci ]]; then
+  image=lean-base:probe
+  actual=$(docker image inspect --format '{{.Os}}/{{.Architecture}}:{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
+  [[ $actual == "linux/arm64:$rev" ]] || { echo 'Wrong source revision or platform' >&2; exit 1; }
+  docker tag "$image" "$tag"
+else
+  [[ $# == 0 ]] || exit 2
+  # Export only the dependency definitions, library sources and their licenses.
+  git archive "$rev" -- Dockerfile .dockerignore lean-toolchain lakefile.toml lake-manifest.json cslib games |
+    docker buildx build --platform linux/arm64 --target games --provenance=false --progress plain \
+      --label "org.opencontainers.image.revision=$rev" --label "org.opencontainers.image.version=$version" \
+      --tag "$tag" --load -
+fi
 # A non-root, read-only consumer must be able to import the whole stack.
 docker run --rm -i --platform linux/arm64 --user 1000:1000 --network none --read-only --tmpfs /tmp \
   -e HOME=/tmp -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e 'GIT_CONFIG_VALUE_0=/judge/.lake/packages/*' \
@@ -53,3 +63,6 @@ for alias in "$version-arm64" latest; do
   [[ $(verify "$alias") == "$digest $config" ]]
 done
 echo "Public, verified: $repo@$digest"
+if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+  printf 'Public ARM64 base: `%s@%s`\n' "$repo" "$digest" >> "$GITHUB_STEP_SUMMARY"
+fi

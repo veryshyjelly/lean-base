@@ -1,15 +1,24 @@
-name: Verify game dependency overlay
+name: Verify and publish lean-base to Docker Hub
 on:
   pull_request:
     paths: [Dockerfile, games/**, publish-hub, .github/workflows/game-libraries.yml]
+  push:
+    branches: [main]
+    paths: [Dockerfile, games/**, publish-hub, .github/workflows/game-libraries.yml]
+  workflow_dispatch:
+concurrency:
+  group: lean-base-hub-${{ github.ref }}
+  cancel-in-progress: false
 permissions:
   contents: read
   packages: read
 jobs:
   imports:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 25
+    timeout-minutes: 60
     env:
       CSLIB: ghcr.io/veryshyjelly/lean-base@sha256:544f836dfa6477da1123e353a826e3577e05f533a1d5df877dec14d9865e0d72
     steps:
@@ -24,12 +33,32 @@ jobs:
           trap 'docker logout ghcr.io' EXIT
           docker pull "$CSLIB"
           docker tag "$CSLIB" cslib:local
+          docker run --rm --network none cslib:local cat /judge/lean-toolchain | cmp lean-toolchain -
+          docker run --rm --network none cslib:local cat /judge/lake-manifest.json | cmp cslib/lake-manifest.json -
       - name: Compile the game libraries on the verified baseline
         run: |
           set -eo pipefail
           # Check the same overlay used by publish-hub without rebuilding Mathlib.
           sed -n '/^FROM cslib AS games/,$p' Dockerfile | sed '1s/FROM cslib /FROM cslib:local /' |
-            docker build --progress plain -t lean-base:probe -f - .
+            docker build --progress plain -t lean-base:probe -f - \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.version=$(cut -d: -f2 lean-toolchain)" .
           docker run --rm --user 1000:1000 --read-only --tmpfs /tmp --network none \
             -e HOME=/tmp -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e 'GIT_CONFIG_VALUE_0=/judge/.lake/packages/*' \
             lean-base:probe sh -ec 'printf "import Mathlib\nimport Cslib\nimport I18n\nimport Verbose.English.All\n" >/tmp/probe.lean; lake env lean /tmp/probe.lean'
+      - name: Authenticate to Docker Hub
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [[ -z $DOCKERHUB_TOKEN ]]; then
+            echo '::error::Set DOCKERHUB_TOKEN in the lean-base repository Actions secrets, then re-run this job.'
+            exit 1
+          fi
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io -u veryshyjelly --password-stdin
+      - name: Push the verified image and check anonymous pulls
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: bash publish-hub --from-ci
+      - name: Remove Docker Hub credentials
+        if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: docker logout docker.io
