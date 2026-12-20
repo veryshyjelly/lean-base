@@ -19,3 +19,13 @@ Review the project locks and Cantor workflow approvals before rollout.
 Grant consumer repositories **Read** under package settings → Manage Actions
 access. Consumers use `packages: read` and their own `GITHUB_TOKEN`. No
 personal token, application source or access to Cantor is required.
+
+## Public Docker Hub game dependencies (Linux ARM64)
+
+`docker.io/veryshyjelly/lean-base` target `games` adds the pinned lean-i18n
+library and the Apache-2.0 Lean 4.36 port of Verbose Lean to the Cslib image.
+`games/verbose/PORTING.md` records its provenance. Game levels, GameServer and
+user workspaces are application inputs, not part of this public dependency.
+Build from a clean commit with `bash publish-hub`. Docker must be logged in as
+an authorized publisher. Pin the verified digest in downstream builds. The
+existing GHCR targets and consumers do not change.
