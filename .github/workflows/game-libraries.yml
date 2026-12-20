@@ -1,64 +1,44 @@
 name: Verify and publish lean-base to Docker Hub
 on:
   pull_request:
-    paths: [Dockerfile, games/**, publish-hub, .github/workflows/game-libraries.yml]
+    paths: [Dockerfile, .dockerignore, lean-toolchain, lakefile.toml, lake-manifest.json, cslib/**, games/**, publish-hub, .github/workflows/game-libraries.yml]
   push:
     branches: [main]
-    paths: [Dockerfile, games/**, publish-hub, .github/workflows/game-libraries.yml]
+    paths: [Dockerfile, .dockerignore, lean-toolchain, lakefile.toml, lake-manifest.json, cslib/**, games/**, publish-hub, .github/workflows/game-libraries.yml]
   workflow_dispatch:
 concurrency:
   group: lean-base-hub-${{ github.ref }}
   cancel-in-progress: false
 permissions:
   contents: read
-  packages: read
 jobs:
-  imports:
+  arm64:
     if: >-
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
-    env:
-      CSLIB: ghcr.io/veryshyjelly/lean-base@sha256:544f836dfa6477da1123e353a826e3577e05f533a1d5df877dec14d9865e0d72
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Fetch the pinned Cslib baseline
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Prepare space for the native Lean build and registry cache
         run: |
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          trap 'docker logout ghcr.io' EXIT
-          docker pull "$CSLIB"
-          docker tag "$CSLIB" cslib:local
-          docker run --rm --network none cslib:local cat /judge/lean-toolchain | cmp lean-toolchain -
-          docker run --rm --network none cslib:local cat /judge/lake-manifest.json | cmp cslib/lake-manifest.json -
-      - name: Compile the game libraries on the verified baseline
-        run: |
-          set -eo pipefail
-          # Check the same overlay used by publish-hub without rebuilding Mathlib.
-          sed -n '/^FROM cslib AS games/,$p' Dockerfile | sed '1s/FROM cslib /FROM cslib:local /' |
-            docker build --progress plain -t lean-base:probe -f - \
-              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-              --label "org.opencontainers.image.version=$(cut -d: -f2 lean-toolchain)" .
-          docker run --rm --user 1000:1000 --read-only --tmpfs /tmp --network none \
-            -e HOME=/tmp -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e 'GIT_CONFIG_VALUE_0=/judge/.lake/packages/*' \
-            lean-base:probe sh -ec 'printf "import Mathlib\nimport Cslib\nimport I18n\nimport Verbose.English.All\n" >/tmp/probe.lean; lake env lean /tmp/probe.lean'
+          test "$(uname -m)" = aarch64
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android
+          docker buildx create --driver docker-container --use --bootstrap
       - name: Authenticate to Docker Hub
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          if [[ -z $DOCKERHUB_TOKEN ]]; then
-            echo '::error::Set DOCKERHUB_TOKEN in the lean-base repository Actions secrets, then re-run this job.'
-            exit 1
-          fi
-          printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io -u veryshyjelly --password-stdin
-      - name: Push the verified image and check anonymous pulls
+          printf '%s' "${DOCKERHUB_TOKEN:?Set the Docker Hub write token in Actions secrets}" | docker login docker.io -u veryshyjelly --password-stdin
+      - name: Verify with read-only cache access
+        if: github.event_name == 'pull_request'
+        run: bash publish-hub --check
+      - name: Build, verify, update cache and publish
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        run: bash publish-hub --from-ci
+        run: bash publish-hub --publish
       - name: Remove Docker Hub credentials
         if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: docker logout docker.io

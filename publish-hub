@@ -1,28 +1,33 @@
 #!/usr/bin/env bash
-# Run from a clean checkout with Docker Hub push access to this public repository.
 set -euo pipefail
 cd "$(dirname "$0")"
+mode=${1:-"--check"}
+if [[ $# -gt 1 || ( $mode != --check && $mode != --publish ) ]]; then
+  echo 'Usage: bash publish-hub [--check|--publish]' >&2
+  exit 2
+fi
+if [[ $mode == --publish ]]; then
+  case "${GITHUB_REF:-}:${GITHUB_EVENT_NAME:-}" in
+    refs/heads/main:push|refs/heads/main:workflow_dispatch) ;;
+    *) echo 'Only main pushes or manual main runs publish.' >&2; exit 1 ;;
+  esac
+fi
 [[ -z $(git status --porcelain --untracked-files=normal) ]] || { echo 'Commit the reviewed inputs first.' >&2; exit 1; }
 repo=docker.io/veryshyjelly/lean-base
+cache="type=registry,ref=$repo:cache-arm64"
 rev=$(git rev-parse HEAD)
 version=$(cut -d: -f2 lean-toolchain)
 [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
 tag="$repo:games-arm64-$rev"
-# Actions already has a checked ARM64 image, built from the pinned Cslib layer.
-# Local publication builds all layers from source instead.
-if [[ ${1:-} = --from-ci ]]; then
-  image=lean-base:probe
-  actual=$(docker image inspect --format '{{.Os}}/{{.Architecture}}:{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
-  [[ $actual == "linux/arm64:$rev" ]] || { echo 'Wrong source revision or platform' >&2; exit 1; }
-  docker tag "$image" "$tag"
-else
-  [[ $# == 0 ]] || exit 2
-  # Export only the dependency definitions, library sources and their licenses.
+
+build() {
   git archive "$rev" -- Dockerfile .dockerignore lean-toolchain lakefile.toml lake-manifest.json cslib games |
     docker buildx build --platform linux/arm64 --target games --provenance=false --progress plain \
       --label "org.opencontainers.image.revision=$rev" --label "org.opencontainers.image.version=$version" \
-      --tag "$tag" --load -
-fi
+      --cache-from "$cache" "$@" -
+}
+
+build --tag "$tag" --load
 # A non-root, read-only consumer must be able to import the whole stack.
 docker run --rm -i --platform linux/arm64 --user 1000:1000 --network none --read-only --tmpfs /tmp \
   -e HOME=/tmp -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e 'GIT_CONFIG_VALUE_0=/judge/.lake/packages/*' \
@@ -32,6 +37,14 @@ import Cslib
 import I18n
 import Verbose.English.All
 LEAN
+if [[ $mode == --check ]]; then
+  echo 'Verified offline imports. Nothing published.'
+  exit 0
+fi
+
+# Only publish tested layers. This second solve uses the same context and local
+# builder, exporting cache records without compiling or loading a second image.
+build --output=type=cacheonly --cache-to "$cache,mode=max,oci-mediatypes=true,image-manifest=true"
 docker push "$tag"
 # Read back the manifest with an anonymous token rather than the publisher's login.
 manifest=$(mktemp)
