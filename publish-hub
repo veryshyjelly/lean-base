@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Run from a clean checkout with Docker Hub push access to this public repository.
+set -euo pipefail
+cd "$(dirname "$0")"
+[[ -z $(git status --porcelain --untracked-files=normal) ]] || { echo 'Commit the reviewed inputs first.' >&2; exit 1; }
+repo=docker.io/veryshyjelly/lean-base
+rev=$(git rev-parse HEAD)
+version=$(cut -d: -f2 lean-toolchain)
+[[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+tag="$repo:games-arm64-$rev"
+# Export only the dependency definitions, library sources and their licenses.
+git archive "$rev" -- Dockerfile .dockerignore lean-toolchain lakefile.toml lake-manifest.json cslib games |
+  docker buildx build --platform linux/arm64 --target games --provenance=false --progress plain \
+    --label "org.opencontainers.image.revision=$rev" --label "org.opencontainers.image.version=$version" \
+    --tag "$tag" --load -
+# A non-root, read-only consumer must be able to import the whole stack.
+docker run --rm -i --platform linux/arm64 --user 1000:1000 --network none --read-only --tmpfs /tmp \
+  -e HOME=/tmp -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e 'GIT_CONFIG_VALUE_0=/judge/.lake/packages/*' \
+  "$tag" sh -ec 'cat > /tmp/probe.lean; lake env lean /tmp/probe.lean' <<'LEAN'
+import Mathlib
+import Cslib
+import I18n
+import Verbose.English.All
+LEAN
+docker push "$tag"
+# Read back the manifest with an anonymous token rather than the publisher's login.
+manifest=$(mktemp)
+trap 'rm -f "$manifest"' EXIT
+verify() {
+  docker run --rm --network bridge -i node:26-trixie-slim node --input-type=module - "$1" <<'JS'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+const name = 'veryshyjelly/lean-base'
+const auth = await fetch(`https://auth.docker.io/token?service=registry.docker.io&scope=repository:${name}:pull`)
+assert.equal(auth.status, 200)
+const { token } = await auth.json()
+const res = await fetch(`https://registry-1.docker.io/v2/${name}/manifests/${process.argv[2]}`, { headers: {
+  authorization: `Bearer ${token}`, accept: 'application/vnd.docker.distribution.manifest.v2+json,application/vnd.oci.image.manifest.v1+json'
+}})
+assert.equal(res.status, 200, 'Check Docker Hub repository visibility and anonymous pull limits')
+const body = Buffer.from(await res.arrayBuffer())
+const digest = 'sha256:' + createHash('sha256').update(body).digest('hex')
+assert.equal(digest, res.headers.get('docker-content-digest'))
+console.log(digest, JSON.parse(body).config.digest)
+JS
+}
+verify "${tag##*:}" > "$manifest"
+read -r digest config < "$manifest"
+[[ $config == "$(docker image inspect --format '{{.Id}}' "$tag")" ]]
+for alias in "$version-arm64" latest; do
+  docker tag "$tag" "$repo:$alias"
+  docker push "$repo:$alias"
+  [[ $(verify "$alias") == "$digest $config" ]]
+done
+echo "Public, verified: $repo@$digest"
